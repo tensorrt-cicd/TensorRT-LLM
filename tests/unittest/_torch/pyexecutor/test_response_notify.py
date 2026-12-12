@@ -74,6 +74,8 @@ def _executor(attention_dp=False, gathered=None, stage=False, rank=0, gather_all
         _stage_responses=stage,
         _staged_responses=[],
         _staged_at=0,
+        _staged_retirements=[],
+        _staged_request_id_releases=[],
         _loop_iteration=7,
         gathers=gathers,
         phases=phases,
@@ -97,6 +99,7 @@ def _executor(attention_dp=False, gathered=None, stage=False, rank=0, gather_all
         "_enqueue_responses",
         "_gather_and_publish_responses",
         "_flush_staged_responses",
+        "_release_request_id_on_admitting_rank",
         "_handle_special_queue_items",
         "_await_single_response",
         "_mark_loop_error_delivered",
@@ -161,7 +164,7 @@ def test_attention_dp_retirement_releases_route_before_optional_delivery(respond
     executor = _executor(attention_dp=True, gathered=[[], gathered_responses, [], []])
     route = Mock()
     executor._response_channel.register([3], route)
-    executor.executor_request_queue.release_request_id = Mock()
+    executor.executor_request_queue.release_request_id = Mock(return_value=None)
 
     executor._enqueue_responses([])
 

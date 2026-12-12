@@ -460,9 +460,10 @@ class ExecutorRequestQueue:
                 self.request_queue.put(item)
         return [item.id for item in items]
 
-    def release_request_id(self,
-                           request_id: int,
-                           parent_request_id: Optional[int] = None) -> None:
+    def release_request_id(
+            self,
+            request_id: int,
+            parent_request_id: Optional[int] = None) -> Optional[int]:
         """Retire one sequence ID on the admitting rank after its last use.
 
         The parent remains reserved until all its children have retired.
@@ -474,6 +475,9 @@ class ExecutorRequestQueue:
             request_id: ID of the sequence that has finished.
             parent_request_id: Parent ID when retiring a child from another
                 rank; omit it for a parent or when this queue knows the child.
+
+        Returns:
+            The parent ID if its last sequence retired, otherwise None.
         """
         with self.enqueue_lock:
             parent_id = (self._parent_request_ids.get(request_id, request_id)
@@ -490,6 +494,7 @@ class ExecutorRequestQueue:
                 self._inflight_request_ids.discard(parent_id)
                 self._dispatched_request_ids.discard(parent_id)
                 self._admission_ids.pop(parent_id, None)
+                return parent_id
 
     def release_remaining_request_ids_at_shutdown(self) -> set[int]:
         """Discard outstanding reservations once the executor has stopped.

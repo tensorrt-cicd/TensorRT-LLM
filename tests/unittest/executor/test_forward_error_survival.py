@@ -76,6 +76,7 @@ def _request(mm_data=None):
         sampling_config=None,
         py_multimodal_data=mm_data,
         raise_if_validation_failed=Mock(),
+        child_requests=[],
     )
 
 
@@ -769,6 +770,7 @@ def test_pp_shutdown_discards_unhandled_microbatch_and_retires_id(
     admitting_executor.executor_request_queue = admitting_queue
     admitting_executor._response_channel = response_channel
     admitting_executor._staged_responses = staged_responses
+    admitting_executor._staged_request_id_releases = []
     admitting_executor._intake_window = threading.Event()
     admitting_executor.shutdown_event = threading.Event()
     admitting_executor._executor_events = None

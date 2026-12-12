@@ -126,6 +126,7 @@ def _make_executor() -> PyExecutor:
     engine._pending_response_terminations = []
     engine._response_channel = ResponseChannel()
     engine._staged_responses = []
+    engine._staged_request_id_releases = []
     engine.enable_attention_dp = False
     engine.gather_all_responses = False
     engine.kv_connector_manager = None
@@ -615,8 +616,10 @@ def test_late_termination_does_not_displace_reused_id(executor: PyExecutor) -> N
     )
 
 
+@pytest.mark.parametrize("group_hold", [False, True], ids=["immediate", "overlap"])
 def test_peer_retirement_reaches_admitting_rank_before_idle(
     executor: PyExecutor,
+    group_hold: bool,
 ) -> None:
     request_id = 1 << 40
     executor.executor_request_queue.enqueue_request(_request(disagg_request_id=request_id))
@@ -686,7 +689,9 @@ def test_peer_retirement_reaches_admitting_rank_before_idle(
     assert request_id not in executor.executor_request_queue._inflight_request_ids
     assert request_id not in executor._response_channel.result_wait_queues
     assert (
-        executor.executor_request_queue.enqueue_request(_request(disagg_request_id=request_id))
+        executor.executor_request_queue.enqueue_request(
+            _request(disagg_request_id=request_id, client_id=None, sequences=2)
+        )
         == request_id
     )
 
@@ -700,6 +705,64 @@ def test_peer_retirement_reaches_admitting_rank_before_idle(
     padding.is_attention_dp_dummy = True
     peer._do_terminate_request(padding)
     assert peer._pending_request_id_releases == []
+
+    executor._response_channel.await_any(0, is_shutdown=lambda: False)
+    group_item = executor.executor_request_queue.request_queue.get_nowait()
+    parent = executor_request_to_llm_request(
+        group_item.id, group_item.request, group_item.child_req_ids, False
+    )
+    (child,) = parent.child_requests
+    assert parent.py_client_id == request_id
+    parent.py_sequence_group.error_sent = True
+    for sequence in (child, parent):
+        sequence.finish_by_reason(FinishReason.CANCELLED)
+    group_route = Mock()
+    executor._response_channel.register([request_id], group_route)
+    group_batch = SimpleNamespace(all_requests=lambda: [parent])
+    if group_hold:
+        peer._hold_overlap_request_ids(group_batch)
+    peer._do_terminate_request(child)
+    peer._do_terminate_request(parent)
+    peer_payload.clear()
+    peer.peer_response_packer = None
+    error = LlmResponse(
+        request_id=request_id,
+        client_id=request_id,
+        error_msg="group failed",
+        ends_sequence_group=True,
+    )
+    peer._gather_and_publish_responses([(request_id, error)])
+    executor._gather_and_publish_responses([])
+    assert executor._response_channel.await_any(0, is_shutdown=lambda: False) == [error]
+    group_route.put_response.remote.assert_called_once_with(request_id, error)
+    if group_hold:
+        with pytest.raises(ValueError, match="already in use"):
+            executor.executor_request_queue.enqueue_request(_request(disagg_request_id=request_id))
+        peer._release_overlap_request_id_holds(group_batch)
+        peer_payload.clear()
+        peer._gather_and_publish_responses([])
+        executor._gather_and_publish_responses([])
+    assert request_id not in executor.executor_request_queue._inflight_request_ids
+
+    replacement_route = Mock()
+    assert (
+        executor.executor_request_queue.enqueue_request(
+            _request(disagg_request_id=request_id, client_id=None)
+        )
+        == request_id
+    )
+    replacement_item = executor.executor_request_queue.request_queue.get_nowait()
+    replacement = executor_request_to_llm_request(
+        replacement_item.id, replacement_item.request, replacement_item.child_req_ids, False
+    )
+    assert replacement.py_client_id == request_id
+    executor._response_channel.register([request_id], replacement_route)
+    response = LlmResponse(request_id=request_id, client_id=replacement.py_client_id)
+    peer_payload.clear()
+    peer._gather_and_publish_responses([(request_id, response)])
+    executor._gather_and_publish_responses([])
+    assert executor._response_channel.await_any(0, is_shutdown=lambda: False) == [response]
+    replacement_route.put_response.remote.assert_called_once_with(request_id, response)
 
 
 def test_retirement_does_not_skip_batch_wait_with_live_requests(

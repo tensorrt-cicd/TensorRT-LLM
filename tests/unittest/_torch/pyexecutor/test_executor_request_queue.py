@@ -183,13 +183,13 @@ def test_repeated_parent_retirement_keeps_child_reservation(
     integration_queue.mark_dispatched_request_ids([item])
     assert integration_queue.has_dispatched_request_ids()
 
-    integration_queue.release_request_id(parent_id)
-    integration_queue.release_request_id(parent_id)
+    assert integration_queue.release_request_id(parent_id) is None
+    assert integration_queue.release_request_id(parent_id) is None
     assert integration_queue.has_dispatched_request_ids()
     with pytest.raises(ValueError, match="already in use"):
         integration_queue.enqueue_request(_native_request(parent_id))
 
-    integration_queue.release_request_id(child_id)
+    assert integration_queue.release_request_id(child_id) == parent_id
     assert not integration_queue.has_dispatched_request_ids()
     assert integration_queue._inflight_request_ids == set()
     assert integration_queue._remaining_request_ids == {}
