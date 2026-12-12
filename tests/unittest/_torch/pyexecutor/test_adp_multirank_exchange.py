@@ -131,6 +131,7 @@ def _fetching_executor(rank, queued_ids):
     executor.is_shutdown = False
     executor._disable_mpi = False
     executor.enable_attention_dp = True
+    executor.gather_all_responses = False
     executor.kv_cache_transceiver = None
     executor.async_transfer_manager = None
     executor.kv_connector_manager = None

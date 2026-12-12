@@ -765,6 +765,113 @@ def test_peer_retirement_reaches_admitting_rank_before_idle(
     replacement_route.put_response.remote.assert_called_once_with(request_id, response)
 
 
+@pytest.mark.parametrize("stage_responses", [False, True], ids=["immediate", "staged"])
+def test_accepted_group_reuse_reaches_both_publishing_ranks(
+    executor: PyExecutor, stage_responses: bool
+) -> None:
+    """An admitted replacement follows its prior group error on each publishing rank."""
+    request_id = 1 << 40
+    peer = _make_executor()
+    engines = (executor, peer)
+    root_get_requests = executor.executor_request_queue.get_from_request_queue
+    group, _ = _checked_tp_fetch_pair(executor, peer)
+    executor.executor_request_queue.get_from_request_queue = root_get_requests
+
+    for engine in engines:
+        engine.enable_attention_dp = True
+        engine.gather_all_responses = True
+        engine.client_io_during_gpu_wait = stage_responses
+        engine._loop_iteration = 0
+        engine._staged_retirements = []
+        engine.kv_cache_transceiver = None
+        engine._free_request_resources = Mock()
+        engine._release_multimodal_resources = Mock()
+        engine._start_response_staging_iteration()
+    peer.active_requests = [
+        LlmRequest(
+            request_id=request_id + 1,
+            max_new_tokens=1,
+            input_tokens=[1],
+            sampling_config=SamplingConfig(),
+            is_streaming=False,
+        )
+    ]
+
+    def fetch(rank: int) -> None:
+        engine = engines[rank]
+        engine._fetch_and_enqueue_requests(engine.waiting_queue, 1, new_requests_hint=1)
+
+    assert (
+        executor.enqueue_request(
+            _request(disagg_request_id=request_id, client_id=None, sequences=2)
+        )
+        == request_id
+    )
+    group.run(fetch)
+    old_items = [engine.waiting_queue.pop_request() for engine in engines]
+    assert [item.id for item in old_items] == [request_id, request_id]
+    old = executor_request_to_llm_request(
+        old_items[0].id, old_items[0].request, old_items[0].child_req_ids, False
+    )
+    (child,) = old.child_requests
+    old.py_sequence_group.error_sent = True
+    for sequence in (child, old):
+        sequence.finish_by_reason(FinishReason.CANCELLED)
+    old_routes = [Mock(), Mock()]
+    for engine, route in zip(engines, old_routes):
+        engine._response_channel.register([request_id], route)
+    error = LlmResponse(
+        request_id=request_id,
+        client_id=request_id,
+        error_msg="group failed",
+        ends_sequence_group=True,
+    )
+    group.run(
+        lambda rank: engines[rank]._gather_and_publish_responses(
+            [(request_id, error)] if rank == 0 else []
+        )
+    )
+    executor._do_terminate_request(child)
+    executor._do_terminate_request(old)
+    if stage_responses:
+        with pytest.raises(ValueError, match="already in use"):
+            executor.enqueue_request(_request(disagg_request_id=request_id))
+    for engine in engines:
+        engine._start_response_staging_iteration()
+    assert request_id not in executor.executor_request_queue._inflight_request_ids
+    assert len(peer._staged_responses) == int(stage_responses)
+    first_delivery = [
+        engine.await_responses(request_id, datetime.timedelta(0)) for engine in engines
+    ]
+    assert first_delivery == [[error], [] if stage_responses else [error]]
+
+    assert (
+        executor.enqueue_request(_request(disagg_request_id=request_id, client_id=None))
+        == request_id
+    )
+    group.run(fetch)
+    new_items = [engine.waiting_queue.pop_request() for engine in engines]
+    assert [item.id for item in new_items] == [request_id, request_id]
+    assert not peer._staged_responses
+    for engine, initial, route in zip(engines, first_delivery, old_routes):
+        assert initial + engine.await_responses(request_id, datetime.timedelta(0)) == [error]
+        route.put_response.remote.assert_called_once_with(request_id, error)
+
+    new_routes = [Mock(), Mock()]
+    for engine, route in zip(engines, new_routes):
+        engine._response_channel.register([request_id], route)
+    replacement = LlmResponse(request_id=request_id, client_id=request_id)
+    group.run(
+        lambda rank: engines[rank]._gather_and_publish_responses(
+            [(request_id, replacement)] if rank == 1 else []
+        )
+    )
+    for engine, route in zip(engines, new_routes):
+        engine._flush_staged_responses()
+        assert engine.await_responses(request_id, datetime.timedelta(0)) == [replacement]
+        route.put_response.remote.assert_called_once_with(request_id, replacement)
+
+
 def test_retirement_does_not_skip_batch_wait_with_live_requests(
     executor: PyExecutor,
 ) -> None:

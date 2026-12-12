@@ -102,6 +102,9 @@ def _executor(dist: FakeDistRank | None = None) -> PyExecutor:
     engine._overlap_request_id_holds = {}
     engine._overlap_deferred_request_id_releases = {}
     engine._response_channel = ResponseChannel()
+    engine._staged_responses = []
+    engine._staged_retirements = []
+    engine._staged_request_id_releases = []
     engine.gather_all_responses = False
     engine.enable_attention_dp = False
     engine.enable_iter_perf_stats = False
@@ -339,7 +342,6 @@ def test_staged_context_cancellation_survives_retirement(executor: PyExecutor) -
     executor._response_channel.result_wait_queues[request.py_request_id] = result_queue
     executor.async_transfer_manager.start_transfer(request)
     executor._stage_responses = True
-    executor._staged_responses = []
     executor.dist.mapping = SimpleNamespace(tp_group=[0])
     executor._maybe_record_hang_diagnostic_phase = Mock()
     executor._free_request_resources = Mock()

@@ -12450,6 +12450,14 @@ class PyExecutor:
                                 request_id, parent_id)
                     self._cp_ready_request_id_releases.clear()
             else:
+                if (req_item.is_normal_request and self.gather_all_responses
+                        and self.dist.rank != 0):
+                    if any(
+                            type(response) is LlmResponse
+                            and response.request_id == req_item.id
+                            for _, response, _ in self._staged_responses):
+                        self._flush_staged_responses()
+                    self._response_channel.retire(req_item.id)
                 if req_item.is_normal_request and req_item.id in pending_cancel_ids:
                     cancellation_cutoffs[req_item.id] = len(
                         pending_cancellations)
