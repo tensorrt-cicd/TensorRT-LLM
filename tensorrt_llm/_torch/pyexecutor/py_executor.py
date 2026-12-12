@@ -12393,6 +12393,7 @@ class PyExecutor:
         pending_cancellations = list(self.canceled_req_ids)
         pending_cancel_ids = set(pending_cancellations)
         cancellation_cutoffs = {}
+        staged_request_ids = None
         for idx, req_item in enumerate(new_requests):
             if req_item.is_prefix_load_completion_request:
                 finished_prefix_load_ids.extend(
@@ -12452,11 +12453,15 @@ class PyExecutor:
             else:
                 if (req_item.is_normal_request and self.gather_all_responses
                         and self.dist.rank != 0):
-                    if any(
-                            type(response) is LlmResponse
-                            and response.request_id == req_item.id
-                            for _, response, _ in self._staged_responses):
+                    if staged_request_ids is None:
+                        staged_request_ids = {
+                            response.request_id
+                            for _, response, _ in self._staged_responses
+                            if type(response) is LlmResponse
+                        }
+                    if req_item.id in staged_request_ids:
                         self._flush_staged_responses()
+                        staged_request_ids.clear()
                     self._response_channel.retire(req_item.id)
                 if req_item.is_normal_request and req_item.id in pending_cancel_ids:
                     cancellation_cutoffs[req_item.id] = len(

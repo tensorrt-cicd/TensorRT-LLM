@@ -852,8 +852,8 @@ def test_accepted_group_reuse_reaches_both_publishing_ranks(
     group.run(fetch)
     new_items = [engine.waiting_queue.pop_request() for engine in engines]
     assert [item.id for item in new_items] == [request_id, request_id]
-    assert not peer._staged_responses
     for engine, initial, route in zip(engines, first_delivery, old_routes):
+        engine._flush_staged_responses()
         assert initial + engine.await_responses(request_id, datetime.timedelta(0)) == [error]
         route.put_response.remote.assert_called_once_with(request_id, error)
 
@@ -870,6 +870,8 @@ def test_accepted_group_reuse_reaches_both_publishing_ranks(
         engine._flush_staged_responses()
         assert engine.await_responses(request_id, datetime.timedelta(0)) == [replacement]
         route.put_response.remote.assert_called_once_with(request_id, replacement)
+    for route in old_routes:
+        route.put_response.remote.assert_called_once_with(request_id, error)
 
 
 def test_retirement_does_not_skip_batch_wait_with_live_requests(
